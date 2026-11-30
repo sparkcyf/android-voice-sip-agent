@@ -192,6 +192,8 @@ class PjsipEndpoint(
         ac.regConfig.apply {
             registrarUri = "sip:$hostPort$transportParam"
             timeoutSec = config.registerExpiresSec.toLong()
+            // pjsip subtracts this from the granted lifetime (see onRegState for very short grants).
+            delayBeforeRefreshSec = config.registerRefreshMarginSec.toLong()
             retryIntervalSec = 30
             firstRetryIntervalSec = 5
         }
@@ -271,6 +273,11 @@ class PjsipEndpoint(
         val s = if (ok) EndpointStatus(true, "registered (pjsua2, ${prm.expiration}s)")
         else EndpointStatus(false, "register failed: $code ${prm.reason}")
         if (s.ready != status.ready || !s.ready) log.info("registration: $code ${prm.reason}")
+        // pjsip renews no sooner than 5 s after a response, which is what a grant this short gets.
+        if (ok && s.ready != status.ready && prm.expiration < config.registerRefreshMarginSec + 5) {
+            log.warn("registrar granted ${prm.expiration}s, too close to the ${config.registerRefreshMarginSec}s " +
+                "refresh margin: pjsip renews every 5 s; raise the PBX's maximum expiration")
+        }
         setStatus(s)
     }
 

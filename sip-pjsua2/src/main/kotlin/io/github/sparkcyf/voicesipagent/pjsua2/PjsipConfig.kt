@@ -69,6 +69,13 @@ data class PjsipConfig(
     /** Only accept INVITEs from the registrar's address (LAN deployment). */
     val acceptOnlyFromServer: Boolean = true,
 ) {
+    /**
+     * Seconds before expiry at which pjsip renews the registration: 20% of the requested lifetime
+     * (60 s of 300 s), not pjsip's 5 s default. An overdue timer only fires once the CPU wakes from
+     * suspend, so a late wakeup must still land before the registrar drops the binding.
+     */
+    val registerRefreshMarginSec: Int get() = registerExpiresSec / 5
+
     override fun toString() = "PjsipConfig($username@$server:$port/${transport.id} srtp=${srtp.id}" +
         (if (transport == SipTransport.TLS) " tls[$tls]" else "") + " local=$localPort)"
 }

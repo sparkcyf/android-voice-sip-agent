@@ -199,6 +199,10 @@ Module dependencies: `:voice-api` ← `:sip`, `:gateway` (pure JVM, testable on 
   - SWIG objects (Call/Account/AudioMediaPort) must be `delete()`d explicitly on the pjsua thread, and never from
     inside their own callback (`finish()` defers the delete to the next loop). `Account`: `shutdown()` before
     `delete()`.
+  - Registration renews 20% of the requested lifetime before expiry (`delayBeforeRefreshSec` = 60 s of 300 s;
+    pjsip's default is 5 s). pjlib's timers run on CLOCK_BOOTTIME, but an overdue timer fires only once the CPU
+    wakes from suspend, so the margin must cover a late wakeup. A grant shorter than margin + 5 s renews every 5 s
+    (logged as a warning).
   - `stop()` attempts un-REGISTER even while registration is pending and waits for a successful
     zero-expiry response (≤1.5 s): the new account reuses the same Contact, and a late un-REGISTER
     could remove the new binding. If the native unregister request throws, cleanup skips the wait;

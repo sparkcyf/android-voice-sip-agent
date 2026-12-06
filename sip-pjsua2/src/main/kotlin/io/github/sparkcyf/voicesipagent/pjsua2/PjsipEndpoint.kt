@@ -49,6 +49,8 @@ class PjsipEndpoint(
     internal val calls = HashMap<Int, PjsipCall>()
     private var serverAddrs: Set<InetAddress> = emptySet()
     private var rtpCheck: ScheduledFuture<*>? = null
+    /** Pending re-register after an authentication failure (401/403/407); pjsua thread only. */
+    private var regRetry: ScheduledFuture<*>? = null
     @Volatile private var stopped = false
     private val workerFailed = AtomicBoolean()
     private val failureListener: (Throwable) -> Unit = ::onWorkerFailure
@@ -121,6 +123,7 @@ class PjsipEndpoint(
         val accepted = PjsuaLib.tryPost {
             try {
                 runCatching { rtpCheck?.cancel(false) }.onFailure { log.warn("RTP polling cleanup failed", it) }
+                runCatching { regRetry?.cancel(false) }.onFailure { log.warn("re-register cleanup failed", it) }
                 calls.values.toList().forEach { leg ->
                     runCatching { leg.doHangup(HangupCause.NORMAL) }.onFailure { log.warn("call hangup failed", it) }
                 }
@@ -161,6 +164,7 @@ class PjsipEndpoint(
             setStatus(EndpointStatus(false, "SIP worker failed: ${PjsuaLib.redact(failure.message.orEmpty())}"))
         } finally {
             rtpCheck?.cancel(false)
+            regRetry?.cancel(false)
             calls.values.toList().forEach { leg ->
                 runCatching { leg.failForWorkerLoss() }.onFailure { log.warn("call failure cleanup failed", it) }
             }
@@ -279,6 +283,25 @@ class PjsipEndpoint(
                 "refresh margin: pjsip renews every 5 s; raise the PBX's maximum expiration")
         }
         setStatus(s)
+        if (ok) {
+            regRetry?.cancel(false)
+        } else if (code == 401 || code == 403 || code == 407) {
+            // pjsip does not retry on its own after an authentication/ACL rejection, so the
+            // gateway would stay offline after e.g. VPN -> home Wi-Fi. Keep trying.
+            scheduleReregister()
+        }
+    }
+
+    /** Retries REGISTER every [REREGISTER_DELAY_MS] while it keeps being rejected. Pjsua thread only. */
+    private fun scheduleReregister() {
+        if (stopped || workerFailed.get() || regRetry?.isDone == false) return
+        regRetry = runCatching {
+            PjsuaLib.schedule(REREGISTER_DELAY_MS) {
+                if (stopped || workerFailed.get() || status.ready) return@schedule
+                runCatching { account?.setRegistration(true) }
+                    .onFailure { log.warn("re-register failed", it) }
+            }
+        }.onFailure { log.warn("re-register not scheduled", it) }.getOrNull()
     }
 
     private fun onIncoming(acc: GwAccount, prm: OnIncomingCallParam) {
@@ -322,6 +345,8 @@ class PjsipEndpoint(
 
     companion object {
         private val STOPPED = EndpointStatus(false, "stopped")
+        /** Delay between REGISTER retries after a 401/403/407 rejection. */
+        private const val REREGISTER_DELAY_MS = 30_000L
         // Keep blocking initialization, DNS and teardown ordered without holding up gateway-runtime.
         private val startup = ThreadPoolExecutor(0, 1, 1, TimeUnit.SECONDS, LinkedBlockingQueue()) { task ->
             Thread(task, "sip-startup").apply { isDaemon = true }

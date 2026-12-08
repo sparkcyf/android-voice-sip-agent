@@ -72,10 +72,10 @@ Android 11 尚未测试。各厂商的隐藏 API 和音频 HAL 路由不同，�
    ```
 
    正式版签名证书的 SHA-256 为 `b8fe38aa02f9657c6785fb6faeb20abb20deba410f9c643fcd93269b642850c4`。
-3. 打开 App，在 **Health** 中点 **Grant Shizuku** 并允许（若接管已关闭，请先开启），App 会自动完成 setup。
+3. 打开 App，在 **Status** 页的 **Health** 中点 **Grant Shizuku** 并允许（若接管已关闭，请先开启），App 会自动完成 setup。
    Android 11 上，开启 **Take over calls** 也会将本 App 设为默认拨号器。
    较新版本通常以 InCallService 伴侣应用的身份与现有拨号器并行工作。
-4. 在 **Settings** 中填写 PBX 地址/端口、传输方式、SRTP、用户名、密码等，点 **Save & apply**。
+4. 在 **Settings** 页的 **Settings** 中填写 PBX 地址/端口、传输方式、SRTP、用户名、密码等，点 **Save & apply**。
 5. 开启 **Take over calls**，将呼叫桥接到 PBX；关闭时会等待当前通话结束。
    默认拨号器模式下，Shizuku 会保存原来的拨号器，在关闭接管时恢复，除非在高级设置中选择保留角色。
    恢复失败时，可使用 **Choose dialer in Settings** 手动切换。
@@ -193,7 +193,7 @@ TLS 用 Android 系统 CA 库校验服务器证书链、有效期和主机名，
 
 ### 高级设置
 
-高级设置默认折叠。通常将 **Cellular audio** 保持为 Automatic。**Call access** 可选：
+高级设置默认折叠，位于 **Settings** 页底部；日志和诊断信息在 **Log** 页，**Settings** 页末尾的 **About** 显示版本。通常将 **Cellular audio** 保持为 Automatic。**Call access** 可选：
 
 | 选项 | 行为 |
 |---|---|

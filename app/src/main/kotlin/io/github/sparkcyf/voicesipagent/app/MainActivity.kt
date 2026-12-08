@@ -17,12 +17,16 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -34,9 +38,12 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -77,17 +84,48 @@ class MainActivity : DialerRoleActivity() {
         editor.syncSaved(runtime.settings, runtime.pendingSettingsFlow.value)
         GatewayService.start(this)
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            GatewayTheme {
                 val message by roleMessage.collectAsState()
-                Scaffold { pad -> Screen(runtime, editor, Modifier.padding(pad), ::requestDialer, ::switchDialer,
-                    ::chooseDialerInSettings, ::cancelDialerChange, ::setTakeoverFromUi, message) }
+                var about by rememberSaveable { mutableStateOf(false) }
+                var tab by rememberSaveable { mutableStateOf(MainTab.STATUS) }
+                // Hoisted so each tab keeps its position across tab switches and About.
+                val scrolls = MainTab.entries.map { rememberScrollState() }
+                if (about) AboutScreen { about = false }
+                else Scaffold(topBar = { MainTopBar() }, bottomBar = { MainBottomBar(tab) { tab = it } }) { pad ->
+                    Screen(runtime, editor, tab, { about = true }, Modifier.padding(pad), scrolls[tab.ordinal],
+                        ::requestDialer, ::switchDialer, ::chooseDialerInSettings, ::cancelDialerChange,
+                        ::setTakeoverFromUi, message)
+                }
             }
         }
     }
 }
 
+private enum class MainTab(val label: String, val icon: ImageVector) {
+    STATUS("Status", Icons.Filled.Home),
+    SETTINGS("Settings", Icons.Filled.Settings),
+    LOG("Log", Icons.AutoMirrored.Filled.List),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Screen(rt: GatewayRuntime, editor: SipSettingsDraft, modifier: Modifier, requestDialer: () -> Unit, switchDialer: () -> Unit,
+private fun MainTopBar() {
+    TopAppBar(title = { Text("Voice SIP Agent") })
+}
+
+@Composable
+private fun MainBottomBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
+    NavigationBar {
+        MainTab.entries.forEach { t ->
+            NavigationBarItem(selected = t == selected, onClick = { onSelect(t) },
+                icon = { Icon(t.icon, contentDescription = null) }, label = { Text(t.label) })
+        }
+    }
+}
+
+@Composable
+private fun Screen(rt: GatewayRuntime, editor: SipSettingsDraft, tab: MainTab, onAbout: () -> Unit,
+    modifier: Modifier, scroll: ScrollState, requestDialer: () -> Unit, switchDialer: () -> Unit,
     chooseDialer: () -> Unit, cancelDialer: () -> Unit, setTakeover: (Boolean) -> Unit, roleMessage: String) {
     val h by rt.health.collectAsState()
     val callAudio by rt.callAudioStatus.collectAsState()
@@ -95,210 +133,224 @@ private fun Screen(rt: GatewayRuntime, editor: SipSettingsDraft, modifier: Modif
     val pendingSettings by rt.pendingSettingsFlow.collectAsState()
     val log by AppLog.tail.collectAsState()
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Voice SIP Agent", style = MaterialTheme.typography.headlineSmall)
         val cur by rt.settingsFlow.collectAsState()
-        Section("Takeover") {
-            Toggle("Take over calls", cur.takeover, setTakeover) {
-                when {
-                    h.takeoverOffPending -> "Turning off after the current call"
-                    h.takeoverOnPending -> "Turning on after current calls end"
-                    h.dialerChangeRunning -> "Changing the default dialer"
-                    h.dialerChangePending -> if (h.dialerChangeAcquire) "Waiting to become the default dialer" else "Waiting to restore your previous dialer"
-                    cur.takeover -> if (h.cellularReady && !h.loopbackTest) "Ready to bridge calls to the PBX" else h.readinessDetail
-                    h.holdsDialer && cur.keepDefaultDialer -> "Gateway off; this app remains the default phone app"
-                    h.holdsDialer -> "Gateway off; dialer restoration needs attention"
-                    else -> "Gateway off; calls stay with your dialer"
-                }
-            }
-            if (h.takeover || h.holdsDialer) {
-                Check("Call access", h.callAccessReady,
-                    if (h.effectiveCallAccess == CallAccess.DIALER) {
-                        if (h.holdsDialer) "This app is the default dialer" else "Default dialer selection required"
-                    } else if (Build.VERSION.SDK_INT == 30) "Alongside-dialer access is unavailable on Android 11"
-                    else "Alongside your current dialer")
-            }
-            if (h.holdsDialer || h.effectiveCallAccess == CallAccess.DIALER) {
-                Text(when {
-                    !h.holdsDialer -> "Enable takeover to make this app the default phone app."
-                    cur.keepDefaultDialer -> "This app stays the default when takeover is off."
-                    else -> "Turning takeover off tries to restore your previous phone app."
-                }, style = MaterialTheme.typography.bodySmall)
-            }
-            if (h.effectiveCallAccess == CallAccess.DIALER && !h.holdsDialer) {
-                if (cur.takeover && !h.dialerChangePending) {
-                    Button(onClick = { setTakeover(true) }, enabled = h.dialerRoleAvailable && !h.dialerChangeRunning) { Text("Enable takeover") }
-                }
-                if (!h.dialerRoleAvailable) Text("Default dialer selection is unavailable on this device.")
-            }
-            if (roleMessage.isNotEmpty()) Text(roleMessage)
-            if (h.holdsDialer || h.dialerChangeFailed) {
-                if (h.holdsDialer && cur.takeover && h.shizuku == ShizukuConnector.State.CONNECTED) {
-                    OutlinedButton(onClick = switchDialer, enabled = !h.dialerChangeRunning) { Text("Restore previous dialer") }
-                }
-                OutlinedButton(onClick = chooseDialer, enabled = !h.dialerChangeRunning) { Text("Choose dialer in Settings") }
-            }
-            if (h.dialerChangePending) OutlinedButton(onClick = cancelDialer) { Text("Cancel dialer change") }
-            Toggle("Mute call audio on this phone", cur.muteEarpiece, { rt.setMuteEarpiece(it) }) {
-                val unavailable = h.privileged != null &&
-                    (h.privileged?.get(HealthKeys.LOCAL_SUPPRESSION) != true || !h.audioReady)
-                if (cur.muteEarpiece && unavailable)
-                    "Playback muting cannot be attempted with the current setup. The phone microphone remains muted during gateway calls. Changes apply to the next call."
-                else if (cur.muteEarpiece && directMuteIncompatible)
-                    "Muting stopped direct telephony audio on this phone, so it is skipped when that method is used. Turn this off and on again to retest."
-                else
-                    "When enabled, attempts to silence the earpiece or speaker. The phone microphone remains muted during gateway calls. Changes apply to the next call."
-            }
-            SimInboundToggles(cur.inboundExcludedSlots, h) { slot, on -> rt.setSimInbound(slot, on) }
-            DefaultSimChoice(cur.defaultSimSlot, h) { rt.setDefaultSimSlot(it) }
-            if (h.settingsPending && pendingSettings?.hasSameSipSettings(cur) != false) {
-                Text("Changes pending until calls end", style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        Section("Health") {
-            val p = h.privileged
-            val actionsEnabled = h.gatewayRunning && cur.takeover && !h.dialerChangeRunning
-            Text(when {
-                h.takeover -> h.readinessDetail
-                h.takeoverOnPending -> "Health checks will start after current calls end."
-                else -> "Health checks are paused while takeover is off."
-            }, style = MaterialTheme.typography.bodySmall)
-            Check("Shizuku", h.shizuku == ShizukuConnector.State.CONNECTED,
-                if (h.takeover) "${h.shizuku} ${h.shizukuDetail}" else "Stopped while takeover is off")
-            Check("Call audio access", h.audioReady)
-            Check("Doze allowlisted", p?.get(HealthKeys.DOZE_ALLOWLISTED) == true)
-            Check("SIP registration", h.sip.ready,
-                if (h.takeover) h.sip.detail else "Stopped while takeover is off")
-            Text("SIM slots: " + h.sims.joinToString { "${it.slot} ${it.carrier}" }.ifEmpty { "none" },
-                style = MaterialTheme.typography.bodySmall)
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (h.shizuku == ShizukuConnector.State.PERMISSION_REQUIRED || h.shizuku == ShizukuConnector.State.PERMISSION_DENIED) {
-                    Button(onClick = { rt.shizuku.requestPermission() }, enabled = actionsEnabled) { Text("Grant Shizuku") }
-                }
-                OutlinedButton(onClick = { rt.runSetup() },
-                    enabled = actionsEnabled && h.shizuku == ShizukuConnector.State.CONNECTED) { Text("Re-run setup") }
-                OutlinedButton(onClick = { rt.restartSip() },
-                    enabled = actionsEnabled && cur.sipConfigured) { Text("Reconnect SIP") }
-            }
-        }
-        Section("Call") {
-            Text(h.calls.summary)
-            Text(h.session ?: "No active session")
-            if (callAudio.active) {
-                Text("Current audio method: ${if (callAudio.available) callAudio.backendLabel else "status unavailable"}")
-                Text("Local playback (Android): " + when {
-                    !callAudio.available -> "mute state unavailable"
-                    !callAudio.muteRequested -> "muting not requested"
-                    callAudio.outputMute == CallAudioStatus.APPLIED -> "mute request applied"
-                    callAudio.outputMute == CallAudioStatus.PRESERVED -> "existing mute preserved"
-                    callAudio.outputMute == CallAudioStatus.NOT_APPLIED -> "mute request not applied"
-                    callAudio.outputMute == CallAudioStatus.UNSUPPORTED -> "muting unsupported with this audio method"
-                    else -> "mute state unknown"
-                })
-                if (callAudio.available && callAudio.recoveryDetail.isNotEmpty()) {
-                    Text("Audio recovered: ${callAudio.recoveryDetail}", style = MaterialTheme.typography.bodySmall)
-                }
-                Text("Next call: playback muting ${if (cur.muteEarpiece) "requested" else "off"}.",
-                    style = MaterialTheme.typography.bodySmall)
-            } else if (h.calls.owned > 0 || h.session != null) {
-                Text("Call audio is not open.")
-            }
-            if (callAudio.restorationPending) {
-                Text("Local call playback restoration is unconfirmed. Sound may remain muted.",
-                    color = MaterialTheme.colorScheme.error)
-                if (callAudio.ownsOutputChange && h.shizuku == ShizukuConnector.State.CONNECTED) {
-                    OutlinedButton(onClick = { rt.retryAudioRestoration() },
-                        enabled = !callAudio.active && h.calls.count == 0 && h.session == null) {
-                        Text("Retry restoring playback")
+        when (tab) {
+            MainTab.STATUS -> {
+                Section("Takeover") {
+                    Toggle("Take over calls", cur.takeover, setTakeover) {
+                        when {
+                            h.takeoverOffPending -> "Turning off after the current call"
+                            h.takeoverOnPending -> "Turning on after current calls end"
+                            h.dialerChangeRunning -> "Changing the default dialer"
+                            h.dialerChangePending -> if (h.dialerChangeAcquire) "Waiting to become the default dialer" else "Waiting to restore your previous dialer"
+                            cur.takeover -> if (h.cellularReady && !h.loopbackTest) "Ready to bridge calls to the PBX" else h.readinessDetail
+                            h.holdsDialer && cur.keepDefaultDialer -> "Gateway off; this app remains the default phone app"
+                            h.holdsDialer -> "Gateway off; dialer restoration needs attention"
+                            else -> "Gateway off; calls stay with your dialer"
+                        }
                     }
-                } else {
-                    Text("If call sound stays muted, raise the call volume during a normal phone call.",
+                    if (h.takeover || h.holdsDialer) {
+                        Check("Call access", h.callAccessReady,
+                            if (h.effectiveCallAccess == CallAccess.DIALER) {
+                                if (h.holdsDialer) "This app is the default dialer" else "Default dialer selection required"
+                            } else if (Build.VERSION.SDK_INT == 30) "Alongside-dialer access is unavailable on Android 11"
+                            else "Alongside your current dialer")
+                    }
+                    if (h.holdsDialer || h.effectiveCallAccess == CallAccess.DIALER) {
+                        Text(when {
+                            !h.holdsDialer -> "Enable takeover to make this app the default phone app."
+                            cur.keepDefaultDialer -> "This app stays the default when takeover is off."
+                            else -> "Turning takeover off tries to restore your previous phone app."
+                        }, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (h.effectiveCallAccess == CallAccess.DIALER && !h.holdsDialer) {
+                        if (cur.takeover && !h.dialerChangePending) {
+                            Button(onClick = { setTakeover(true) }, enabled = h.dialerRoleAvailable && !h.dialerChangeRunning) { Text("Enable takeover") }
+                        }
+                        if (!h.dialerRoleAvailable) Text("Default dialer selection is unavailable on this device.")
+                    }
+                    if (roleMessage.isNotEmpty()) Text(roleMessage)
+                    if (h.holdsDialer || h.dialerChangeFailed) {
+                        if (h.holdsDialer && cur.takeover && h.shizuku == ShizukuConnector.State.CONNECTED) {
+                            OutlinedButton(onClick = switchDialer, enabled = !h.dialerChangeRunning) { Text("Restore previous dialer") }
+                        }
+                        OutlinedButton(onClick = chooseDialer, enabled = !h.dialerChangeRunning) { Text("Choose dialer in Settings") }
+                    }
+                    if (h.dialerChangePending) OutlinedButton(onClick = cancelDialer) { Text("Cancel dialer change") }
+                    Toggle("Mute call audio on this phone", cur.muteEarpiece, { rt.setMuteEarpiece(it) }) {
+                        val unavailable = h.privileged != null &&
+                            (h.privileged?.get(HealthKeys.LOCAL_SUPPRESSION) != true || !h.audioReady)
+                        if (cur.muteEarpiece && unavailable)
+                            "Playback muting cannot be attempted with the current setup. The phone microphone remains muted during gateway calls. Changes apply to the next call."
+                        else if (cur.muteEarpiece && directMuteIncompatible)
+                            "Muting stopped direct telephony audio on this phone, so it is skipped when that method is used. Turn this off and on again to retest."
+                        else
+                            "When enabled, attempts to silence the earpiece or speaker. The phone microphone remains muted during gateway calls. Changes apply to the next call."
+                    }
+                    SimInboundToggles(cur.inboundExcludedSlots, h) { slot, on -> rt.setSimInbound(slot, on) }
+                    DefaultSimChoice(cur.defaultSimSlot, h) { rt.setDefaultSimSlot(it) }
+                    if (h.settingsPending && pendingSettings?.hasSameSipSettings(cur) != false) {
+                        Text("Changes pending until calls end", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Section("Health") {
+                    val p = h.privileged
+                    val actionsEnabled = h.gatewayRunning && cur.takeover && !h.dialerChangeRunning
+                    Text(when {
+                        h.takeover -> h.readinessDetail
+                        h.takeoverOnPending -> "Health checks will start after current calls end."
+                        else -> "Health checks are paused while takeover is off."
+                    }, style = MaterialTheme.typography.bodySmall)
+                    Check("Shizuku", h.shizuku == ShizukuConnector.State.CONNECTED,
+                        if (h.takeover) "${h.shizuku} ${h.shizukuDetail}" else "Stopped while takeover is off")
+                    Check("Call audio access", h.audioReady)
+                    Check("Doze allowlisted", p?.get(HealthKeys.DOZE_ALLOWLISTED) == true)
+                    Check("SIP registration", h.sip.ready,
+                        if (h.takeover) h.sip.detail else "Stopped while takeover is off")
+                    Text("SIM slots: " + h.sims.joinToString { "${it.slot} ${it.carrier}" }.ifEmpty { "none" },
                         style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            Toggle("Echo incoming calls (test)", h.loopbackTest, { rt.setLoopbackTest(it) }) {
-                "While the gateway is on, answers incoming cellular calls and echoes the caller's audio instead of connecting the PBX. Changes apply after the current call ends."
-            }
-            if (h.loopbackTest) {
-                Text("Echo test enabled", style = MaterialTheme.typography.titleSmall)
-                Button(onClick = { rt.setLoopbackTest(false) }) { Text("Disable echo test") }
-            }
-        }
-        SettingsSection(rt, editor)
-        ConfigFileSection(rt)
-        var advanced by rememberSaveable { mutableStateOf(false) }
-        OutlinedButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Hide advanced settings" else "Advanced settings") }
-        if (advanced) {
-            Section("Platform integration") {
-                val preferredCallAccess = pendingSettings?.callAccess ?: cur.callAccess
-                Choice("Call access", listOf(CallAccess.AUTO, CallAccess.COMPANION, CallAccess.DIALER), preferredCallAccess,
-                    { when (it) { CallAccess.AUTO -> "Automatic"; CallAccess.COMPANION -> "Alongside dialer"; else -> "Default dialer" } },
-                    enabled = { it != CallAccess.COMPANION || Build.VERSION.SDK_INT >= 31 }) {
-                    rt.applySettings { current -> current.copy(callAccess = it) }
-                }
-                val callAccessHint = when (preferredCallAccess) {
-                    CallAccess.AUTO -> if (Build.VERSION.SDK_INT < 31)
-                        "Android 11 requires this app as the default phone app."
-                    else "Works alongside your phone app unless this app is the default."
-                    CallAccess.COMPANION -> when {
-                        Build.VERSION.SDK_INT < 31 -> "Requires Android 12 or later."
-                        h.holdsDialer -> "Restore your usual phone app to use this mode."
-                        else -> "Keeps your current phone app."
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (h.shizuku == ShizukuConnector.State.PERMISSION_REQUIRED || h.shizuku == ShizukuConnector.State.PERMISSION_DENIED) {
+                            Button(onClick = { rt.shizuku.requestPermission() }, enabled = actionsEnabled) { Text("Grant Shizuku") }
+                        }
+                        OutlinedButton(onClick = { rt.runSetup() },
+                            enabled = actionsEnabled && h.shizuku == ShizukuConnector.State.CONNECTED) { Text("Re-run setup") }
+                        OutlinedButton(onClick = { rt.restartSip() },
+                            enabled = actionsEnabled && cur.sipConfigured) { Text("Reconnect SIP") }
                     }
-                    else -> if (h.holdsDialer) null
-                        else "Enable takeover or tap Make default phone app to switch."
                 }
-                if (callAccessHint != null) Text(callAccessHint, style = MaterialTheme.typography.bodySmall)
-                if (preferredCallAccess != cur.callAccess) {
-                    Text("Applies after current calls end.", style = MaterialTheme.typography.bodySmall)
-                }
-                val dialerControlsEnabled = h.effectiveCallAccess == CallAccess.DIALER && !h.dialerChangeRunning
-                Toggle("Keep this app as the default phone app when gateway is off", cur.keepDefaultDialer,
-                    { rt.setKeepDefaultDialer(it) }, enabled = dialerControlsEnabled) {
-                    "When disabled, turning takeover off tries to restore your previous phone app."
-                }
-                if (!h.holdsDialer && h.dialerRoleAvailable) {
-                    OutlinedButton(onClick = requestDialer, enabled = dialerControlsEnabled) { Text("Make default phone app") }
-                }
-                OutlinedButton(onClick = chooseDialer) { Text("Choose dialer in Settings") }
-                Text("Manual dialer selection leaves takeover unchanged. Selecting Default dialer above applies to the next switch-on.",
-                    style = MaterialTheme.typography.bodySmall)
-                val preferredAudioMethod = pendingSettings?.audioMethod ?: cur.audioMethod
-                Choice("Cellular audio", listOf(AudioMethod.AUTO, AudioMethod.LEGACY, AudioMethod.OFFICIAL), preferredAudioMethod,
-                    { when (it) { AudioMethod.AUTO -> "Automatic"; AudioMethod.LEGACY -> "Direct telephony"; else -> "Cellular redirection" } },
-                    enabled = { it != AudioMethod.OFFICIAL || Build.VERSION.SDK_INT >= 33 }) {
-                    rt.applySettings { current -> current.copy(audioMethod = it) }
-                }
-                Text(when (preferredAudioMethod) {
-                    AudioMethod.AUTO -> "Prefers cellular call redirection; falls back to direct telephony during setup."
-                    AudioMethod.LEGACY -> "Uses direct cellular audio capture and playback, without redirection fallback."
-                    else -> "Uses cellular call redirection only. Requires Android 13+ and privileged access."
-                } + " Changes apply to the next call.", style = MaterialTheme.typography.bodySmall)
-                if (preferredAudioMethod != cur.audioMethod) {
-                    Text("Applies after current calls end.", style = MaterialTheme.typography.bodySmall)
+                Section("Call") {
+                    Text(h.calls.summary)
+                    Text(h.session ?: "No active session")
+                    if (callAudio.active) {
+                        Text("Current audio method: ${if (callAudio.available) callAudio.backendLabel else "status unavailable"}")
+                        Text("Local playback (Android): " + when {
+                            !callAudio.available -> "mute state unavailable"
+                            !callAudio.muteRequested -> "muting not requested"
+                            callAudio.outputMute == CallAudioStatus.APPLIED -> "mute request applied"
+                            callAudio.outputMute == CallAudioStatus.PRESERVED -> "existing mute preserved"
+                            callAudio.outputMute == CallAudioStatus.NOT_APPLIED -> "mute request not applied"
+                            callAudio.outputMute == CallAudioStatus.UNSUPPORTED -> "muting unsupported with this audio method"
+                            else -> "mute state unknown"
+                        })
+                        if (callAudio.available && callAudio.recoveryDetail.isNotEmpty()) {
+                            Text("Audio recovered: ${callAudio.recoveryDetail}", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text("Next call: playback muting ${if (cur.muteEarpiece) "requested" else "off"}.",
+                            style = MaterialTheme.typography.bodySmall)
+                    } else if (h.calls.owned > 0 || h.session != null) {
+                        Text("Call audio is not open.")
+                    }
+                    if (callAudio.restorationPending) {
+                        Text("Local call playback restoration is unconfirmed. Sound may remain muted.",
+                            color = MaterialTheme.colorScheme.error)
+                        if (callAudio.ownsOutputChange && h.shizuku == ShizukuConnector.State.CONNECTED) {
+                            OutlinedButton(onClick = { rt.retryAudioRestoration() },
+                                enabled = !callAudio.active && h.calls.count == 0 && h.session == null) {
+                                Text("Retry restoring playback")
+                            }
+                        } else {
+                            Text("If call sound stays muted, raise the call volume during a normal phone call.",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    Toggle("Echo incoming calls (test)", h.loopbackTest, { rt.setLoopbackTest(it) }) {
+                        "While the gateway is on, answers incoming cellular calls and echoes the caller's audio instead of connecting the PBX. Changes apply after the current call ends."
+                    }
+                    if (h.loopbackTest) {
+                        Text("Echo test enabled", style = MaterialTheme.typography.titleSmall)
+                        Button(onClick = { rt.setLoopbackTest(false) }) { Text("Disable echo test") }
+                    }
                 }
             }
-            Section("Diagnostics") {
-                Text("Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT}")
-                Text("requestedCallAccess=${cur.callAccess} effective=${h.effectiveCallAccess} audio=${cur.audioMethod}")
-                if (callAudio.backend.isNotEmpty()) Text("Last reported audio method: ${callAudio.backendLabel}")
-                if (callAudio.muteDetail.isNotEmpty()) Text("Playback mute: ${callAudio.muteDetail}")
-                if (callAudio.restoreDetail.isNotEmpty()) Text("Playback restoration: ${callAudio.restoreDetail}")
-                Text(h.privileged?.entries?.joinToString("\n") { "${it.key}=${it.value}" } ?: "Waiting for helper")
-                Text(h.privilegedDetail)
-                Text(h.lastSetupLog)
-                Text("Audio access and frame counters do not verify remote delivery. Verify both directions on this device.")
+            MainTab.SETTINGS -> {
+                SettingsSection(rt, editor)
+                ConfigFileSection(rt)
+                var advanced by rememberSaveable { mutableStateOf(false) }
+                OutlinedButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Hide advanced settings" else "Advanced settings") }
+                if (advanced) {
+                    Section("Platform integration") {
+                        val preferredCallAccess = pendingSettings?.callAccess ?: cur.callAccess
+                        Choice("Call access", listOf(CallAccess.AUTO, CallAccess.COMPANION, CallAccess.DIALER), preferredCallAccess,
+                            { when (it) { CallAccess.AUTO -> "Automatic"; CallAccess.COMPANION -> "Alongside dialer"; else -> "Default dialer" } },
+                            enabled = { it != CallAccess.COMPANION || Build.VERSION.SDK_INT >= 31 }) {
+                            rt.applySettings { current -> current.copy(callAccess = it) }
+                        }
+                        val callAccessHint = when (preferredCallAccess) {
+                            CallAccess.AUTO -> if (Build.VERSION.SDK_INT < 31)
+                                "Android 11 requires this app as the default phone app."
+                            else "Works alongside your phone app unless this app is the default."
+                            CallAccess.COMPANION -> when {
+                                Build.VERSION.SDK_INT < 31 -> "Requires Android 12 or later."
+                                h.holdsDialer -> "Restore your usual phone app to use this mode."
+                                else -> "Keeps your current phone app."
+                            }
+                            else -> if (h.holdsDialer) null
+                                else "Enable takeover or tap Make default phone app to switch."
+                        }
+                        if (callAccessHint != null) Text(callAccessHint, style = MaterialTheme.typography.bodySmall)
+                        if (preferredCallAccess != cur.callAccess) {
+                            Text("Applies after current calls end.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        val dialerControlsEnabled = h.effectiveCallAccess == CallAccess.DIALER && !h.dialerChangeRunning
+                        Toggle("Keep this app as the default phone app when gateway is off", cur.keepDefaultDialer,
+                            { rt.setKeepDefaultDialer(it) }, enabled = dialerControlsEnabled) {
+                            "When disabled, turning takeover off tries to restore your previous phone app."
+                        }
+                        if (!h.holdsDialer && h.dialerRoleAvailable) {
+                            OutlinedButton(onClick = requestDialer, enabled = dialerControlsEnabled) { Text("Make default phone app") }
+                        }
+                        OutlinedButton(onClick = chooseDialer) { Text("Choose dialer in Settings") }
+                        Text("Manual dialer selection leaves takeover unchanged. Selecting Default dialer above applies to the next switch-on.",
+                            style = MaterialTheme.typography.bodySmall)
+                        val preferredAudioMethod = pendingSettings?.audioMethod ?: cur.audioMethod
+                        Choice("Cellular audio", listOf(AudioMethod.AUTO, AudioMethod.LEGACY, AudioMethod.OFFICIAL), preferredAudioMethod,
+                            { when (it) { AudioMethod.AUTO -> "Automatic"; AudioMethod.LEGACY -> "Direct telephony"; else -> "Cellular redirection" } },
+                            enabled = { it != AudioMethod.OFFICIAL || Build.VERSION.SDK_INT >= 33 }) {
+                            rt.applySettings { current -> current.copy(audioMethod = it) }
+                        }
+                        Text(when (preferredAudioMethod) {
+                            AudioMethod.AUTO -> "Prefers cellular call redirection; falls back to direct telephony during setup."
+                            AudioMethod.LEGACY -> "Uses direct cellular audio capture and playback, without redirection fallback."
+                            else -> "Uses cellular call redirection only. Requires Android 13+ and privileged access."
+                        } + " Changes apply to the next call.", style = MaterialTheme.typography.bodySmall)
+                        if (preferredAudioMethod != cur.audioMethod) {
+                            Text("Applies after current calls end.", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+
+                Card(onClick = onAbout, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("About", style = MaterialTheme.typography.titleMedium)
+                        Text("Version, source code and license", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
-        }
-        Section("Log") {
-            Text(log.takeLast(60).reversed().joinToString("\n"), fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp, lineHeight = 14.sp)
+            MainTab.LOG -> {
+                Section("Log") {
+                    Text(log.takeLast(60).reversed().joinToString("\n"), fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp, lineHeight = 14.sp)
+                }
+                Section("Diagnostics") {
+                    Text("Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT}")
+                    Text("requestedCallAccess=${cur.callAccess} effective=${h.effectiveCallAccess} audio=${cur.audioMethod}")
+                    if (callAudio.backend.isNotEmpty()) Text("Last reported audio method: ${callAudio.backendLabel}")
+                    if (callAudio.muteDetail.isNotEmpty()) Text("Playback mute: ${callAudio.muteDetail}")
+                    if (callAudio.restoreDetail.isNotEmpty()) Text("Playback restoration: ${callAudio.restoreDetail}")
+                    Text(h.privileged?.entries?.joinToString("\n") { "${it.key}=${it.value}" } ?: "Waiting for helper")
+                    Text(h.privilegedDetail)
+                    Text(h.lastSetupLog)
+                    Text("Audio access and frame counters do not verify remote delivery. Verify both directions on this device.")
+                }
+            }
         }
     }
 }

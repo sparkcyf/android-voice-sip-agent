@@ -86,11 +86,11 @@ Emergency numbers are always refused and are never dialed through the gateway.
 
    The SHA-256 digest of the release signing certificate is
    `b8fe38aa02f9657c6785fb6faeb20abb20deba410f9c643fcd93269b642850c4`.
-3. Open the app, enable takeover if off, then tap **Grant Shizuku** in **Health** and allow access.
+3. Open the app, enable takeover if off, then tap **Grant Shizuku** in **Health** (**Status** tab) and allow access.
    Setup runs automatically.
    On Android 11, enabling **Take over calls** also makes this app the default dialer.
    Newer versions normally work alongside your existing dialer as an InCallService companion app.
-4. Fill in **Settings** (PBX host/port, transport, SRTP, user, password, …) and tap **Save & apply**.
+4. Fill in **Settings** on the **Settings** tab (PBX host/port, transport, SRTP, user, password, …) and tap **Save & apply**.
 5. Enable **Take over calls** to bridge calls to the PBX. Switching off waits for current calls to end.
    In default-dialer mode, Shizuku saves your previous dialer and restores it when takeover is switched off,
    unless role retention is enabled in Advanced settings. If restoration fails, use **Choose dialer in Settings**.
@@ -213,7 +213,8 @@ Shizuku access, or **Reconnect SIP** to retry registration with saved credential
 
 ### Advanced settings
 
-Advanced settings are collapsed by default. Leave **Cellular audio** on Automatic for normal use.
+Advanced settings are collapsed at the bottom of the **Settings** tab; the **Log** tab holds the log and
+diagnostics, and **About** at the end of the **Settings** tab shows the version. Leave **Cellular audio** on Automatic for normal use.
 **Call access** offers these modes:
 
 | Choice | Behavior |

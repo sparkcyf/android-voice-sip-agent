@@ -49,7 +49,7 @@ class PjsipEndpoint(
     internal val calls = HashMap<Int, PjsipCall>()
     private var serverAddrs: Set<InetAddress> = emptySet()
     private var rtpCheck: ScheduledFuture<*>? = null
-    /** Pending re-register after an authentication failure (401/403/407); pjsua thread only. */
+    /** Our REGISTER retry after a failure pjsua gives up on ([needsAppRetry]); null when not retrying. */
     private var regRetry: ScheduledFuture<*>? = null
     @Volatile private var stopped = false
     private val workerFailed = AtomicBoolean()
@@ -180,7 +180,11 @@ class PjsipEndpoint(
 
     /** Network changed: pjsua rebinds, re-registers and re-INVITEs active calls with the new address. */
     fun refreshRegistration() {
-        if (!stopped && PjsuaLib.running) PjsuaLib.handleIpChange()
+        if (stopped || !PjsuaLib.running) return
+        PjsuaLib.handleIpChange()
+        // pjsua's IP change handling skips an account whose last REGISTER failed permanently
+        // (e.g. 401/403 from an ACL on the previous network): retry it now instead of waiting.
+        PjsuaLib.tryPost { if (regRetry != null) reregister() }
     }
 
     private fun createAccount() {
@@ -283,25 +287,33 @@ class PjsipEndpoint(
                 "refresh margin: pjsip renews every 5 s; raise the PBX's maximum expiration")
         }
         setStatus(s)
-        if (ok) {
-            regRetry?.cancel(false)
-        } else if (code == 401 || code == 403 || code == 407) {
-            // pjsip does not retry on its own after an authentication/ACL rejection, so the
+        if (!ok && needsAppRetry(code)) {
+            // pjsip does not retry on its own after e.g. an authentication/ACL rejection, so the
             // gateway would stay offline after e.g. VPN -> home Wi-Fi. Keep trying.
             scheduleReregister()
+        } else {
+            // Registered, or a failure pjsua retries itself (retryIntervalSec).
+            regRetry?.cancel(false)
+            regRetry = null
         }
     }
 
     /** Retries REGISTER every [REREGISTER_DELAY_MS] while it keeps being rejected. Pjsua thread only. */
     private fun scheduleReregister() {
         if (stopped || workerFailed.get() || regRetry?.isDone == false) return
-        regRetry = runCatching {
-            PjsuaLib.schedule(REREGISTER_DELAY_MS) {
-                if (stopped || workerFailed.get() || status.ready) return@schedule
-                runCatching { account?.setRegistration(true) }
-                    .onFailure { log.warn("re-register failed", it) }
-            }
-        }.onFailure { log.warn("re-register not scheduled", it) }.getOrNull()
+        log.info("retrying registration in ${REREGISTER_DELAY_MS / 1000} s")
+        regRetry = runCatching { PjsuaLib.schedule(REREGISTER_DELAY_MS) { reregister() } }
+            .onFailure { log.warn("re-register not scheduled", it) }.getOrNull()
+    }
+
+    /** Pjsua thread only. A failure to send keeps the retry chain going. */
+    private fun reregister() {
+        if (stopped || workerFailed.get() || status.ready) return
+        regRetry?.cancel(false)
+        runCatching { account?.setRegistration(true) }.onFailure {
+            log.warn("re-register failed", it)
+            scheduleReregister()
+        }
     }
 
     private fun onIncoming(acc: GwAccount, prm: OnIncomingCallParam) {
@@ -345,8 +357,14 @@ class PjsipEndpoint(
 
     companion object {
         private val STOPPED = EndpointStatus(false, "stopped")
-        /** Delay between REGISTER retries after a 401/403/407 rejection. */
+        /** Delay between our REGISTER retries; the same 30 s as pjsua's own and the built-in stack's. */
         private const val REREGISTER_DELAY_MS = 30_000L
+        /** Final REGISTER failures pjsua retries by itself (`regc_cb` in pjsua_acc.c, pjsip 2.17), besides 6xx. */
+        private val PJSUA_RETRIED = setOf(408, 480, 500, 502, 503, 504)
+
+        /** Whether a failed REGISTER needs our retry: pjsua gives up on e.g. 401/403/404 for good. */
+        internal fun needsAppRetry(code: Int): Boolean = code in 300..599 && code !in PJSUA_RETRIED
+
         // Keep blocking initialization, DNS and teardown ordered without holding up gateway-runtime.
         private val startup = ThreadPoolExecutor(0, 1, 1, TimeUnit.SECONDS, LinkedBlockingQueue()) { task ->
             Thread(task, "sip-startup").apply { isDaemon = true }

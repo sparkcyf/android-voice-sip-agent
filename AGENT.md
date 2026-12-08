@@ -203,6 +203,10 @@ Module dependencies: `:voice-api` ← `:sip`, `:gateway` (pure JVM, testable on 
     pjsip's default is 5 s). pjlib's timers run on CLOCK_BOOTTIME, but an overdue timer fires only once the CPU
     wakes from suspend, so the margin must cover a late wakeup. A grant shorter than margin + 5 s renews every 5 s
     (logged as a warning).
+  - pjsua retries a failed REGISTER only after 408/480/500/502/503/504/6xx, and its IP change handling skips
+    an account whose last REGISTER failed otherwise (401/403/404...). For those `PjsipEndpoint` retries every
+    30 s itself (`needsAppRetry`) and at once on a network change. No backoff, like pjsua and `:sip`; a wrong
+    password therefore keeps sending REGISTERs (watch for PBX fail2ban). Not yet device-verified.
   - `stop()` attempts un-REGISTER even while registration is pending and waits for a successful
     zero-expiry response (≤1.5 s): the new account reuses the same Contact, and a late un-REGISTER
     could remove the new binding. If the native unregister request throws, cleanup skips the wait;

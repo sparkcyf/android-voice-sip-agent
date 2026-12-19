@@ -65,6 +65,8 @@ class CellularEndpoint(
         { it.microphoneMuted }, { svc, value -> svc.setMuted(value) })
     @Volatile private var closed = false
     @Volatile var hasCalls = false; private set
+    /** True while Telecom reports a live call through our InCallService; excludes pending placements. */
+    @Volatile var hasTelecomCalls = false; private set
     var onCallsChanged: ((CallSnapshot) -> Unit)? = null
 
     /** Outbound placements waiting for Telecom's onCallAdded. Main thread only. */
@@ -324,8 +326,11 @@ class CellularEndpoint(
             android.telecom.PhoneAccount.CAPABILITY_SIM_SUBSCRIPTION) == true }.getOrDefault(false)
     }
 
-    private fun clearCalls(reason: String) {
-        (legs.values + pending.map { it.leg }).distinct().forEach {
+    /** [keepPending] leaves outbound placements waiting for a replacement InCallService's onCallAdded. */
+    internal fun clearCalls(reason: String, keepPending: Boolean = false) {
+        val lost = if (keepPending) legs.values.filter { leg -> pending.none { it.leg === leg } }
+            else legs.values + pending.map { it.leg }
+        lost.distinct().forEach {
             runCatching { it.onServiceLost(reason) }.onFailure { log("call cleanup failed: ${it.javaClass.simpleName}") }
         }
         legs.clear()
@@ -337,7 +342,8 @@ class CellularEndpoint(
 
     private fun reportCalls() {
         val live = observed.keys.filter { it.telecomState != Call.STATE_DISCONNECTED }
-        hasCalls = live.isNotEmpty() || pending.isNotEmpty()
+        hasTelecomCalls = live.isNotEmpty()
+        hasCalls = hasTelecomCalls || pending.isNotEmpty()
         onCallsChanged?.invoke(CallSnapshot(live.size, live.any { it.telecomState == Call.STATE_RINGING },
             live.count { it in legs }, if (live.isEmpty()) "No cellular call" else
                 live.joinToString { if (it in legs) "Gateway call: ${stateLabel(it.telecomState)}" else "Other call: ${stateLabel(it.telecomState)}" }))
@@ -374,7 +380,10 @@ class CellularEndpoint(
         }
 
         private fun selectManagedService() {
-            if (current?.hasCalls == true && service != null) return
+            // Keep a service that still carries live calls. A pending placement alone does not count:
+            // the retained service may be stale (no unbind after the previous call), and the service
+            // Telecom binds for the new placement must attach or its onCallAdded is dropped (#10).
+            if (current?.hasTelecomCalls == true && service != null) return
             val candidate = managedServices.entries.lastOrNull { it.value == preferDialerService }?.key ?: return
             if (service === candidate) return
             attachService(candidate)
@@ -397,7 +406,7 @@ class CellularEndpoint(
 
         fun attachService(s: GatewayInCallService) {
             if (service === s) return
-            if (service != null) current?.clearCalls("InCallService replaced")
+            if (service != null) current?.let { it.clearCalls("InCallService replaced", keepPending = !it.hasTelecomCalls) }
             service = s
             current?.log("${s.serviceDescription} bound")
         }

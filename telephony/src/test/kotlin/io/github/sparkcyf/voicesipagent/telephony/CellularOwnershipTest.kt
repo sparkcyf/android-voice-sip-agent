@@ -507,4 +507,69 @@ class CellularOwnershipTest {
             endpoint.setPreferredDialerService(false); drainMain()
         }
     }
+
+    /** #10: the instance Telecom binds for a placement replaces one that never unbound. */
+    @Test fun placementIsMatchedByANewInstanceReplacingOneThatNeverUnbound() {
+        mockStatic(SystemClock::class.java).use {
+            mockStatic(Uri::class.java).use { uris ->
+                mockConstruction(Bundle::class.java).use {
+                    val stale = mock(GatewayInCallService::class.java)
+                    CellularEndpoint.detachService(service)
+                    CellularEndpoint.attachManagedService(stale, false)
+                    val fresh = mock(GatewayInCallService::class.java)
+                    try {
+                        val number = "5551234567"
+                        val uri = mock(Uri::class.java)
+                        doReturn(number).`when`(uri).schemeSpecificPart
+                        uris.`when`<Uri> { Uri.fromParts("tel", number, null) }.thenReturn(uri)
+                        val outgoing = endpoint.dial(number, Party(null)) as CellularLeg
+                        drainMain()
+                        assertTrue(endpoint.hasCalls)
+                        val placed = makeCall(Call.STATE_DIALING, Call.Details.DIRECTION_OUTGOING)
+                        val details = placed.details
+                        doReturn(uri).`when`(details).handle
+                        doReturn(simAccount).`when`(details).accountHandle
+                        doReturn(listOf(placed)).`when`(fresh).calls
+                        CellularEndpoint.attachManagedService(fresh, false)
+                        endpoint.onCallAdded(fresh, placed) // Telecom's own report; already observed
+                        drainMain()
+                        assertTrue(endpoint.owns(outgoing))
+                        assertEquals(LegState.PROCEEDING, outgoing.state)
+                        verify(placed, never()).disconnect()
+                        // A late onDestroy of the old instance must not unbind the new one.
+                        CellularEndpoint.detachManagedService(stale)
+                        assertTrue(endpoint.owns(outgoing))
+                        assertTrue(CellularEndpoint.isInCallServiceBound)
+                    } finally {
+                        CellularEndpoint.detachManagedService(fresh)
+                        CellularEndpoint.detachManagedService(stale)
+                    }
+                }
+            }
+        }
+    }
+
+    /** A new instance of the same kind means the old one is gone, even if it still shows a live call. */
+    @Test fun sameKindInstanceReplacesADeadServiceStuckWithALiveCall() {
+        CellularEndpoint.attachManagedService(service, false)
+        val fresh = mock(GatewayInCallService::class.java)
+        try {
+            active(); open()
+            assertTrue(endpoint.hasTelecomCalls)
+            CellularEndpoint.attachManagedService(fresh, false)
+            assertEquals(LegState.ENDED, leg.state)
+            assertEquals(1, opened!!.closes)
+            // The new instance reports the surviving call; it is observed but not claimed.
+            val survivor = makeCall(Call.STATE_ACTIVE)
+            endpoint.onCallAdded(fresh, survivor)
+            assertTrue(endpoint.hasTelecomCalls)
+            verify(survivor, never()).disconnect()
+            assertEquals(1, openCount)
+            CellularEndpoint.detachManagedService(service)
+            assertTrue(CellularEndpoint.isInCallServiceBound)
+        } finally {
+            CellularEndpoint.detachManagedService(fresh)
+            CellularEndpoint.detachManagedService(service)
+        }
+    }
 }

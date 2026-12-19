@@ -112,6 +112,10 @@ Module dependencies: `:voice-api` ← `:sip`, `:gateway` (pure JVM, testable on 
   last 8 digits). Calls the user dials manually and calls arriving while another call exists are left alone;
   emergency numbers are refused fail-closed. Once a call is ACTIVE it is `setMuted(true)` and the audio tap is
   opened (up to 5 retries).
+  The bound InCallService is swapped only while Telecom reports no live call; a pending placement survives
+  the swap. A new instance of the same service class replaces the old one unconditionally: a component has
+  one instance per process, and on a Galaxy S25+ the old one got no `onDestroy` after the companion component
+  was disabled (#10), which made the next placement time out.
   **Dual SIM**: `CallLeg.line` carries the logical SIM slot (`SimSlots`: SubscriptionInfo slot index ↔ Telecom
   SIM PhoneAccount). Outbound calls always pass `EXTRA_PHONE_ACCOUNT_HANDLE`: the requested slot, else the
   `defaultSimSlot` setting (`DefaultSim`: Android's default calling SIM, a fixed slot, or refuse; read per call).

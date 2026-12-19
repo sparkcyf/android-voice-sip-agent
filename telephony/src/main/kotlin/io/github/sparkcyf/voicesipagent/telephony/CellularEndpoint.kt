@@ -209,6 +209,7 @@ class CellularEndpoint(
         }
         observed[call] = watcher
         call.registerCallback(watcher, main)
+        hasTelecomCalls = true
         hasCalls = true
         val details = call.details
         val number = details.handle?.schemeSpecificPart.orEmpty()
@@ -284,7 +285,10 @@ class CellularEndpoint(
 
     internal fun owns(leg: CellularLeg) = leg.call?.let { legs[it] === leg } == true
 
-    /** App-controlled service changes wait for all calls; role loss still invalidates readiness. */
+    /**
+     * App-controlled service changes wait for live Telecom calls; a pending placement survives the
+     * change and is matched by the new service. Role loss still invalidates readiness.
+     */
     fun setPreferredDialerService(dialer: Boolean) {
         main.post {
             preferDialerService = dialer
@@ -369,7 +373,20 @@ class CellularEndpoint(
         val boundServiceDescription: String? get() = service?.serviceDescription
 
         internal fun attachManagedService(s: GatewayInCallService, dialer: Boolean) {
+            // A service component runs at most one instance per process, so a new instance of the
+            // same kind means the previous one was torn down, even if its onDestroy never arrived
+            // (#10: seen after the companion component was disabled). Forget it, whatever calls it
+            // last reported; pending placements stay for the new instance to match.
+            val dead = managedServices.entries
+                .filter { (old, kind) -> old !== s && kind == dialer && old.javaClass == s.javaClass }
+                .map { it.key }
+            dead.forEach { managedServices.remove(it) }
             managedServices[s] = dialer
+            service?.takeIf { it in dead }?.let { old ->
+                current?.clearCalls("InCallService replaced", keepPending = true)
+                service = null
+                current?.log("${old.serviceDescription} replaced by a new instance without unbinding")
+            }
             selectManagedService()
         }
 
@@ -381,8 +398,7 @@ class CellularEndpoint(
 
         private fun selectManagedService() {
             // Keep a service that still carries live calls. A pending placement alone does not count:
-            // the retained service may be stale (no unbind after the previous call), and the service
-            // Telecom binds for the new placement must attach or its onCallAdded is dropped (#10).
+            // the service Telecom binds for the placement must attach or its onCallAdded is dropped.
             if (current?.hasTelecomCalls == true && service != null) return
             val candidate = managedServices.entries.lastOrNull { it.value == preferDialerService }?.key ?: return
             if (service === candidate) return

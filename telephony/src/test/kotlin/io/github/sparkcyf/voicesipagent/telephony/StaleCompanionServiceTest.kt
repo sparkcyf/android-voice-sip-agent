@@ -50,11 +50,12 @@ class StaleCompanionServiceTest {
         verify(endpoint).clearCalls("InCallService replaced", keepPending = true)
     }
 
-    @Test fun serviceCarryingLiveCallsIsNotReplaced() {
+    @Test fun sameKindInstanceReplacesAServiceThatStillShowsLiveCalls() {
+        // Only one instance of a component runs per process: the old one is gone, whatever it reported.
         doReturn(true).`when`(endpoint).hasCalls
         doReturn(true).`when`(endpoint).hasTelecomCalls
         CellularEndpoint.attachManagedService(fresh, false)
-        assertSame(stale, attached())
-        verify(endpoint, never()).clearCalls(anyString(), anyBoolean())
+        assertSame(fresh, attached())
+        verify(endpoint).clearCalls("InCallService replaced", keepPending = true)
     }
 }

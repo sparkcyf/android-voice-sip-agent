@@ -176,10 +176,8 @@ internal class PjsipCall(
                 if (peer != null) publishMedia(port)
             }
             pjsip_inv_state.PJSIP_INV_STATE_DISCONNECTED -> {
-                // The stream may already be gone; the periodic check logged the last counters.
-                runCatching { c.getStreamStat(0) }.getOrNull()?.let { ss ->
-                    try { log.info("call $id final rtp ${describe(ss)}") } catch (_: Exception) {} finally { ss.delete() }
-                }
+                // PJSUA may tear down media before this callback and send CANCEL after it.
+                // Leave stream statistics to checkRtp() while the call is connected.
                 val cause = localCause ?: if (state == LegState.CONNECTED) HangupCause.NORMAL else SipCauses.toCause(code)
                 log.info("call $id ended: $code $cause")
                 finish(cause)
